@@ -33,9 +33,39 @@ $env:DB_FILE = "$PWD\data\demo.db"; npm run seed; npm start
 | --- | --- |
 | **Administrator** | Creates workspaces. Creates project manager and stakeholder accounts (and team members) in a workspace. Can open every project. Resets passwords and deactivates accounts. |
 | **Project manager** | Creates projects. Creates team member accounts and adds people to a project. Reviews daily updates (approve, request changes, add remarks). Adds deadlines and ticks them off. Creates, rotates or turns off the project's public link. Archives projects. Sees only the projects they manage. |
-| **Team member** | Logs a one-line summary, details and a **required** day tag (In office, WFH, On site, Half day, Leave, Sick or Holiday) for any day on the projects they belong to. Sees approved updates from the team plus their own pending or returned ones, with the manager's remarks on their own. |
-| **Stakeholder** | Read-only. Sees every project in their workspace, with approved updates and deadlines. Never sees remarks. |
+| **Team member** | Logs a one-line summary, details and a **required** day tag (by default In office, WFH, On site, Half day or Sick; the admin can change them) for any day on the projects they belong to. They can also mark themselves away on **leave** or a **holiday**, for one day or a range, separately from the day tags and without needing approval. The project manager and teammates see who is away; only the manager sees the note. Sees approved updates from the team plus their own pending or returned ones, with the manager's remarks on their own. |
+| **Stakeholder** | Read-only. Sees every project in their workspace, with approved updates, deadlines, and the team record (missed days, leave and holidays). Never sees remarks or leave reasons. |
 | **Anyone with a public link** | Read-only calendar for one project: approved one-line summaries, tags and deadlines. Details, remarks and email addresses are not included. |
+
+## The team record
+
+Every working day (Monday to Friday) gets a status for every team member, drawn the same way in the Month, Week and Today views:
+
+| Mark | Meaning |
+| --- | --- |
+| ✓ Delivered | An update was approved. |
+| … In review | An update was submitted and is waiting for the project manager. |
+| ! Changes requested | The project manager sent the update back. |
+| ✕ Missed | The day passed with no update and no leave. |
+| ○ Not logged yet | Today, nothing submitted so far. |
+| L / H Leave / Holiday | The person marked themselves away. |
+
+Above the calendar, a **Team record** panel shows each person's consistency (updates out of working days that count), delivered days, current streak, missed days and days away, plus a clickable strip of squares for the month or week.
+
+- **It is permanent on purpose.** A missed day cannot be erased, and leave marked for a day that has passed cannot be cleared. Today's and future leave can be cleared.
+- **Late is flagged.** Anything first logged after the day had ended (in the viewer's own time zone) carries a "Logged late" mark, even if it is submitted afterwards.
+- **Fair counting.** Pending updates count as delivered, so a slow reviewer never costs anyone points. Leave and holidays are neither credit nor blame and do not break a streak.
+- **Where the record starts.** For each person it begins on the day they were added to the project, or their first entry if that is earlier. Nobody is marked for days before they joined. Databases from before this feature start each person at their first entry (or today if there is none).
+- **Who sees what.** Project managers and the person themself see exact statuses and leave notes. Teammates and stakeholders see statuses and leave, but a pending or returned update reads as "In review", and they never see leave reasons. The public link shows approved work only, with no record.
+
+## PDF reports
+
+Project managers (and administrators) can download PDF reports from the **Team record** panel on any project:
+
+- **Download team report (PDF):** a summary table for everyone (consistency, delivered, changes requested, missed, late, leave, holidays, streak), a day-by-day grid, lists of missed and late days, and each person's work log.
+- **PDF report** under a person's name: that person only, with their totals, the day-by-day strip and a daily log including their details, manager remarks and leave reasons.
+
+Pick the period first: the month or week on screen, the last 30 days or the last 90 days (the API accepts any range up to a year: `GET /api/projects/:id/report?from=&to=&member=`). Reports are made on the server with no extra dependency. They use the built-in PDF fonts, so characters outside Western European alphabets print as `?`. Team members, stakeholders and public links cannot download reports, because they include leave reasons and remarks.
 
 ## How approval works
 

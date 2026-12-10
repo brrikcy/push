@@ -126,6 +126,12 @@ function makeHandler(db, opts = {}) {
         },
       };
       const out = await api.handle(ctx);
+      if (out && out.__file) { // a download: the handler returns { __file: { type, name, data } }
+        return send(res, 200, out.__file.data, {
+          'Content-Type': out.__file.type, 'Content-Length': out.__file.data.length,
+          'Content-Disposition': `attachment; filename="${out.__file.name.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
+        });
+      }
       sendJson(res, 200, out, res.getHeader('Set-Cookie') ? { 'Set-Cookie': res.getHeader('Set-Cookie') } : {});
     } catch (e) {
       if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message });

@@ -8,6 +8,7 @@ const app = document.getElementById('app');
 let me = null;
 let dash = null;
 let routeSeq = 0;
+let tagsOpenFor = null; // workspace id whose "Day tags" panel the admin has expanded
 
 setUnauthorizedHandler(() => { if (me) { me = null; renderLogin('Your session ended. Please sign in again.'); } });
 
@@ -107,6 +108,7 @@ async function route() {
   if (dash) { dash.destroy(); dash = null; }
   const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
   const [a, b, c] = parts;
+  if (!(a === 'workspaces' && b && Number(b) === tagsOpenFor)) tagsOpenFor = null;
   const content = h('div', { class: 'loading', text: 'Loading…' });
   shell(content);
   const mount = (node) => { if (seq !== routeSeq) return; const m = document.getElementById('main'); m.textContent = ''; m.append(node); };
@@ -269,9 +271,20 @@ function tagsPanel(wsId, tags, reload) {
     try { await api('POST', '/api/workspaces/' + wsId + '/tags', { label: name.value, color: color.value }); reload(); }
     catch (e) { err.textContent = e.message; }
   });
-  return h('section', { class: 'panel' }, h('h2', { text: 'Day tags' }),
+  // Collapsed by default. It stays open across the reloads that follow a save, and resets when you leave the page.
+  let open = tagsOpenFor === wsId;
+  const hiddenCount = tags.filter((t) => !t.active).length;
+  const body = h('div', { class: 'collapse-body', id: 'tags-body' },
     h('p', { class: 'sub', text: 'Team members must pick at least one of these tags whenever they submit a day. Rename, recolour and reorder them, or hide ones you no longer want. Hiding keeps the tag on past entries.' }),
     h('div', {}, rows), form);
+  const head = h('button', { class: 'collapse-head', type: 'button', 'aria-controls': 'tags-body' },
+    h('span', { class: 'chev', 'aria-hidden': 'true' }), h('span', { class: 'ch-title', text: 'Day tags' }),
+    h('span', { class: 'ch-meta', text: tags.length + (tags.length === 1 ? ' tag' : ' tags') + (hiddenCount ? ' · ' + hiddenCount + ' hidden' : '') }));
+  const section = h('section', { class: 'panel collapsible' }, h('h2', {}, head), body);
+  const apply = () => { head.setAttribute('aria-expanded', String(open)); body.hidden = !open; section.classList.toggle('open', open); };
+  head.addEventListener('click', () => { open = !open; tagsOpenFor = open ? wsId : null; apply(); });
+  apply();
+  return section;
 }
 
 /* ---------- project lists ---------- */
@@ -329,7 +342,7 @@ async function projectPage(idParam, tab, seq) {
       if (seq !== routeSeq) return;
       const t = todayKey();
       dash = mountDashboard(body, {
-        mode, me, load: (from, to) => api('GET', '/api/projects/' + id + '/calendar?from=' + from + '&to=' + to),
+        mode, me, load: (from, to) => api('GET', '/api/projects/' + id + '/calendar?from=' + from + '&to=' + to + '&today=' + todayKey() + '&tzo=' + new Date().getTimezoneOffset()),
         actions: mgr ? {
           review: (eid, action, remark) => api('POST', '/api/entries/' + eid + '/review', { action, remark }),
           addDeadline: (date, title, note) => api('POST', '/api/projects/' + id + '/deadlines', { date, title, note }),
@@ -338,6 +351,8 @@ async function projectPage(idParam, tab, seq) {
         } : mode === 'member' ? {
           saveEntry: (date, data) => api('PUT', '/api/projects/' + id + '/entries/' + date + '?today=' + t, data),
           deleteEntry: (date) => api('DELETE', '/api/projects/' + id + '/entries/' + date),
+          setTimeOff: ({ kind, from, to, note }) => api('PUT', '/api/time-off?today=' + t, { kind, from, to: to || undefined, note }),
+          clearTimeOff: (from, to) => api('DELETE', '/api/time-off/' + from + '?today=' + t + (to ? '&to=' + to : '')),
         } : {},
       });
     }, 0);

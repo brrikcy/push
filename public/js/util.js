@@ -93,6 +93,23 @@ export async function api(method, path, body) {
   return data;
 }
 
+/** Download a file from the API (a PDF report). Errors come back as the usual JSON message. */
+export async function download(path) {
+  let res;
+  try { res = await fetch(path, { credentials: 'same-origin' }); }
+  catch (e) { throw new Error('Cannot reach the server. Check your connection and try again.'); }
+  if (!res.ok) {
+    let msg = 'Could not create the report.';
+    try { msg = (await res.json()).error || msg; } catch (e) { /* not json */ }
+    throw new Error(msg);
+  }
+  const m = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
+  const url = URL.createObjectURL(await res.blob());
+  const a = h('a', { href: url, download: m ? m[1] : 'report.pdf' });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 /* ----- feedback ----- */
 export function toast(text, kind) {
   const el = h('div', { class: 'toast' + (kind === 'error' ? ' err' : ''), role: kind === 'error' ? 'alert' : 'status', text });

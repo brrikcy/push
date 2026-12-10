@@ -29,9 +29,10 @@ function client() {
     });
     const sc = res.headers.get('set-cookie');
     if (sc) cookie = sc.split(';')[0].startsWith('sid=') && sc.split(';')[0] !== 'sid=' ? sc.split(';')[0] : '';
-    const text = await res.text();
+    const buf = Buffer.from(await res.arrayBuffer());
+    const text = buf.toString('utf8');
     let json = null; try { json = JSON.parse(text); } catch (e) { /* not json */ }
-    return { status: res.status, body: json, text, res };
+    return { status: res.status, body: json, text, res, buf };
   }
   return {
     get: (p) => call('GET', p), post: (p, b = {}) => call('POST', p, b), put: (p, b) => call('PUT', p, b),
@@ -120,7 +121,7 @@ test('entries stay hidden until the project manager approves them', async () => 
   assert.equal((await S.jarir.put(`/api/projects/${S.project}/entries/2026-12-12`, { summary: 'Did things' })).status, 400);
   assert.equal((await S.jarir.put(`/api/projects/${S.project}/entries/2026-12-12`, { summary: '', description: '', tags: [] })).status, 400);
   assert.equal((await S.jarir.put(`/api/projects/${S.project}/entries/2026-12-10`, { summary: 'x', tags: ['nonsense'] })).status, 400);
-  assert.equal((await S.fayiz.put(`/api/projects/${S.project}/entries/2026-12-10`, { summary: '', description: '', tags: ['leave'] })).status, 200);
+  assert.equal((await S.fayiz.put(`/api/projects/${S.project}/entries/2026-12-10`, { summary: '', description: '', tags: ['sick'] })).status, 200);
   assert.equal((await S.st.put(`/api/projects/${S.project}/entries/2026-12-10`, { summary: 'x' })).status, 403);
 
   const cal = (c) => c.get(`/api/projects/${S.project}/calendar${range}`);
@@ -246,17 +247,20 @@ test('deactivating or resetting an account ends its sessions', async () => {
   const again = client();
   await again.login('jarir@acme.test', reset.body.temp_password);
   assert.equal((await again.get('/api/projects')).status, 403, 'must change password after a reset');
+  // back in service for the tests that follow
+  await again.post('/api/password', { current: reset.body.temp_password, next: 'jarir-password-2' });
+  S.jarir = again;
 });
 
 test('the administrator chooses the day tags for each workspace', async () => {
   const t1 = `/api/workspaces/${S.ws}/tags`;
   assert.equal((await S.pm.get(t1)).status, 403);
   assert.equal((await S.pm.post(t1, { label: 'Hack', color: 'red' })).status, 403);
-  assert.equal((await S.fayiz.patch(`${t1}/leave`, { active: false })).status, 403);
+  assert.equal((await S.fayiz.patch(`${t1}/sick`, { active: false })).status, 403);
 
   const first = await S.admin.get(t1);
-  assert.equal(first.body.tags.length, 7, 'new workspaces start with the default tags');
-  assert.equal((await S.admin.get(`/api/workspaces/${S.ws2}/tags`)).body.tags.length, 7);
+  assert.equal(first.body.tags.length, 5, 'new workspaces start with the default tags');
+  assert.equal((await S.admin.get(`/api/workspaces/${S.ws2}/tags`)).body.tags.length, 5);
 
   const add = await S.admin.post(t1, { label: 'Training', color: 'teal' });
   assert.equal(add.status, 200);
@@ -279,9 +283,9 @@ test('the administrator chooses the day tags for each workspace', async () => {
   assert.equal((await S.admin.patch(`${t1}/wfh`, { label: 'at the office' })).status, 409);
 
   // reorder
-  const up = await S.admin.patch(`${t1}/leave`, { move: 'up' });
+  const up = await S.admin.patch(`${t1}/sick`, { move: 'up' });
   const order = up.body.tags.map((t) => t.slug);
-  assert.ok(order.indexOf('leave') < order.indexOf('half'));
+  assert.ok(order.indexOf('sick') < order.indexOf('half'));
   assert.equal((await S.admin.patch(`${t1}/nothing`, { move: 'up' })).status, 404);
 
   // hiding stops new use but keeps history
@@ -303,8 +307,135 @@ test('the administrator chooses the day tags for each workspace', async () => {
   // public links carry tag names and colours too
   const link = (await S.pm.post(`/api/projects/${S.project}/share`, { action: 'enable' })).body.share_token;
   const pub = await client().get(`/api/share/${link}/calendar${range}`);
-  assert.ok(Array.isArray(pub.body.tags) && pub.body.tags.length >= 7);
+  assert.ok(Array.isArray(pub.body.tags) && pub.body.tags.length >= 5);
   await S.pm.post(`/api/projects/${S.project}/share`, { action: 'disable' });
+});
+
+test('team members mark leave and holidays separately from day tags', async () => {
+  const q = '?today=2026-12-10', put = (c, body) => c.put('/api/time-off' + q, body);
+  assert.equal((await put(S.pm, { kind: 'leave', from: '2026-12-14' })).status, 403, 'only team members mark time off');
+  assert.equal((await put(S.st, { kind: 'leave', from: '2026-12-14' })).status, 403);
+  assert.equal((await put(S.jarir, { kind: 'sick', from: '2026-12-14' })).status, 400, 'only leave or holiday');
+  assert.equal((await put(S.jarir, { kind: 'leave', from: '2026-13-40' })).status, 400);
+  assert.equal((await put(S.jarir, { kind: 'leave', from: '2026-12-15', to: '2026-12-14' })).status, 400);
+  assert.equal((await put(S.jarir, { kind: 'leave', from: '2030-01-01' })).status, 400, 'too far from today');
+  assert.equal((await put(S.jarir, { kind: 'leave', from: '2026-12-14', to: '2027-03-30' })).status, 400, 'range too long');
+  assert.equal((await put(S.jarir, { kind: 'leave', from: '2026-12-19', to: '2026-12-20' })).status, 400, 'a weekend-only range has nothing to mark');
+
+  const entriesBefore = (await S.pm.get(`/api/projects/${S.project}/calendar${range}`)).body.entries.length;
+  const one = await put(S.jarir, { kind: 'holiday', from: '2026-12-12', note: 'Family event' });
+  assert.equal(one.status, 200); assert.equal(one.body.days, 1, 'a single day is marked as asked, even on a weekend');
+  const many = await put(S.fayiz, { kind: 'leave', from: '2026-12-14', to: '2026-12-20', note: 'Wedding' });
+  assert.equal(many.body.days, 5, 'a range skips Saturday and Sunday');
+
+  const cal = (c) => c.get(`/api/projects/${S.project}/calendar${range}`);
+  const pm = (await cal(S.pm)).body;
+  assert.equal(pm.time_off.length, 6);
+  assert.equal(pm.time_off.find((t) => t.date === '2026-12-12').note, 'Family event', 'the project manager sees the reason');
+  assert.equal(pm.entries.length, entriesBefore, 'time off is not an entry and needs no approval');
+  const jar = (await cal(S.jarir)).body.time_off;
+  assert.equal(jar.find((t) => t.date === '2026-12-12').note, 'Family event', 'you see your own reason');
+  const theirs = jar.find((t) => t.date === '2026-12-14');
+  assert.equal(theirs.kind, 'leave'); assert.equal(theirs.note, '', 'teammates see who is away, not why');
+  const stOff = (await cal(S.st)).body.time_off;
+  assert.equal(stOff.length, 6, 'stakeholders can see who was away');
+  assert.ok(stOff.every((t) => t.note === ''), 'but never the reason');
+  const link = (await S.pm.post(`/api/projects/${S.project}/share`, { action: 'enable' })).body.share_token;
+  assert.deepEqual((await client().get(`/api/share/${link}/calendar${range}`)).body.time_off, []);
+  await S.pm.post(`/api/projects/${S.project}/share`, { action: 'disable' });
+
+  // marking the same day again replaces it
+  await put(S.jarir, { kind: 'leave', from: '2026-12-12', note: '' });
+  const again = (await cal(S.pm)).body.time_off.filter((t) => t.date === '2026-12-12');
+  assert.equal(again.length, 1); assert.equal(again[0].kind, 'leave');
+
+  // leave that has already happened is part of the record and cannot be cleared
+  assert.equal((await S.fayiz.del('/api/time-off/2026-12-14?today=2026-12-20')).status, 400);
+  // removing, for one day or a range, only ever touches your own
+  assert.equal((await S.jarir.del('/api/time-off/2026-12-14' + q)).status, 404, 'cannot remove a teammate\'s days');
+  assert.equal((await S.fayiz.del('/api/time-off/2026-12-14' + q + '&to=2026-12-16')).body.days, 3);
+  assert.equal((await S.fayiz.del('/api/time-off/2026-12-14' + q + '&to=2026-12-16')).status, 404);
+  assert.equal((await cal(S.pm)).body.time_off.length, 3, 'Jarir\'s day plus Fayiz\'s last two');
+  assert.equal((await S.jarir.del('/api/time-off/2026-12-12' + q)).status, 200);
+});
+
+test('the team record: every working day gets a status and the totals stay on the record', async () => {
+  const proj = (await S.pm.post('/api/projects', { name: 'Record check' })).body.id;
+  const m = await S.pm.post(`/api/projects/${proj}/new-member`, { name: 'Zed', email: 'zed@acme.test' });
+  const zed = client(); await zed.login('zed@acme.test', m.body.temp_password);
+  await zed.post('/api/password', { current: m.body.temp_password, next: 'zed-password-1' });
+  await db.prepare('UPDATE project_members SET added_at=? WHERE project_id=?').run(Date.parse('2026-12-07T09:00:00Z'), proj);
+
+  const q = '?today=2026-12-18';
+  const log = (date) => zed.put(`/api/projects/${proj}/entries/${date}${q}`, { summary: 'Did ' + date, description: '', tags: ['office'] });
+  for (const d of ['2026-12-07', '2026-12-08', '2026-12-11', '2026-12-14', '2026-12-15']) assert.equal((await log(d)).status, 200);
+  assert.equal((await zed.put('/api/time-off' + q, { kind: 'leave', from: '2026-12-10' })).status, 200);
+  assert.equal((await zed.put('/api/time-off' + q, { kind: 'holiday', from: '2026-12-16', note: 'Festival' })).status, 200);
+
+  const range = '?from=2026-12-07&to=2026-12-18&today=2026-12-18&tzo=0';
+  const entryId = async (date) => (await S.pm.get(`/api/projects/${proj}/calendar${range}`)).body.entries.find((e) => e.date === date).id;
+  for (const d of ['2026-12-07', '2026-12-14', '2026-12-15']) assert.equal((await S.pm.post(`/api/entries/${await entryId(d)}/review`, { action: 'approve' })).status, 200);
+  assert.equal((await S.pm.post(`/api/entries/${await entryId('2026-12-11')}/review`, { action: 'reject', remark: 'Add detail' })).status, 200);
+  // when each was first logged: on the day, or after it had ended
+  const first = (date, iso) => db.prepare('UPDATE entries SET first_submitted_at=? WHERE project_id=? AND date=?').run(Date.parse(iso), proj, date);
+  for (const d of ['2026-12-07', '2026-12-08', '2026-12-11', '2026-12-14', '2026-12-15']) await first(d, d + 'T10:00:00Z');
+  await first('2026-12-14', '2026-12-15T08:00:00Z');
+  await db.prepare('UPDATE time_off SET created_at=? WHERE date=?').run(Date.parse('2026-12-17T08:00:00Z'), '2026-12-16');
+
+  const view = async (c) => (await c.get(`/api/projects/${proj}/calendar${range}`)).body;
+  const statuses = (b) => Object.fromEntries(b.marks.map((x) => [x.date.slice(8), x.status]));
+  const pm = await view(S.pm);
+  assert.deepEqual(statuses(pm), { '07': 'done', '08': 'review', '09': 'missed', '10': 'leave', '11': 'changes', '14': 'done', '15': 'done', '16': 'holiday', '17': 'missed', '18': 'open' },
+    'weekends carry no mark; a working day with nothing logged is missed; today is open until it is over');
+  assert.deepEqual(pm.marks.filter((x) => x.late).map((x) => x.date), ['2026-12-14', '2026-12-16'], 'late logging is flagged');
+  assert.equal(pm.members.find((x) => x.name === 'Zed').since, '2026-12-07', 'the record starts the day they joined');
+  const rec = pm.record[0];
+  assert.deepEqual({ done: rec.done, review: rec.review, changes: rec.changes, missed: rec.missed, leave: rec.leave, holiday: rec.holiday, streak: rec.streak, best: rec.best, score: rec.score },
+    { done: 3, review: 1, changes: 1, missed: 2, leave: 1, holiday: 1, streak: 0, best: 2, score: 57 });
+
+  // stakeholders see the same record, but a returned day just reads as "in review"
+  const st = await view(S.st);
+  assert.equal(statuses(st)['11'], 'review');
+  assert.equal(st.record[0].changes, 0); assert.equal(st.record[0].review, 2); assert.equal(st.record[0].missed, 2);
+  assert.equal(st.record[0].leave, 1);
+  assert.equal(st.entries.every((e) => e.status === 'approved'), true, 'stakeholders still only read approved work');
+  // the person themself sees the exact status of their own day
+  assert.equal(statuses(await view(zed))['11'], 'changes');
+  // public links show approved work only: no marks, no record
+  const link = (await S.pm.post(`/api/projects/${proj}/share`, { action: 'enable' })).body.share_token;
+  const pub = (await client().get(`/api/share/${link}/calendar${range}`)).body;
+  assert.deepEqual([pub.marks, pub.record, pub.time_off], [[], [], []]);
+
+  // past leave is permanent, today's and future leave can be cancelled
+  assert.equal((await zed.del('/api/time-off/2026-12-10' + q)).status, 400);
+  await zed.put('/api/time-off' + q, { kind: 'leave', from: '2026-12-21' });
+  assert.equal((await zed.del('/api/time-off/2026-12-21' + q)).status, 200);
+  // PDF reports: whole team and one person, project managers only
+  {
+    const rq = `?from=2026-12-07&to=2026-12-18&today=2026-12-18&tzo=0`;
+    const zedId = (await S.pm.get(`/api/projects/${proj}/calendar${range}`)).body.members.find((x) => x.name === 'Zed').id;
+    const team = await S.pm.get(`/api/projects/${proj}/report${rq}`);
+    assert.equal(team.status, 200);
+    assert.equal(team.res.headers.get('content-type'), 'application/pdf');
+    assert.match(team.res.headers.get('content-disposition'), /^attachment; filename="record-check-team-2026-12-07-to-2026-12-18\.pdf"$/);
+    assert.equal(team.buf.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.match(team.buf.subarray(-6).toString('latin1'), /%%EOF/);
+    const one = await S.pm.get(`/api/projects/${proj}/report${rq}&member=${zedId}`);
+    assert.equal(one.status, 200);
+    assert.match(one.res.headers.get('content-disposition'), /record-check-zed-/);
+    assert.equal((await S.pm.get(`/api/projects/${proj}/report${rq}&member=999999`)).status, 404);
+    assert.equal((await S.pm.get(`/api/projects/${proj}/report?from=2026-01-01&to=2027-06-01&today=2026-12-18`)).status, 400);
+    assert.equal((await S.pm.get(`/api/projects/${proj}/report?from=nope&to=2026-12-18`)).status, 400);
+    assert.equal((await zed.get(`/api/projects/${proj}/report${rq}`)).status, 403, 'members cannot download reports');
+    assert.equal((await S.st.get(`/api/projects/${proj}/report${rq}`)).status, 403, 'stakeholders cannot either');
+    assert.equal((await client().get(`/api/projects/${proj}/report${rq}`)).status, 401);
+    assert.equal((await S.pm2.get(`/api/projects/${proj}/report${rq}`)).status, 404, 'nor can another manager');
+  }
+  // days before someone joined are never held against them
+  await db.prepare('UPDATE project_members SET added_at=? WHERE project_id=?').run(Date.parse('2026-12-16T09:00:00Z'), proj);
+  await db.prepare('DELETE FROM entries WHERE project_id=? AND date < ?').run(proj, '2026-12-16');
+  await db.prepare('DELETE FROM time_off WHERE date < ?').run('2026-12-16');
+  assert.deepEqual(statuses(await view(S.pm)), { '16': 'holiday', '17': 'missed', '18': 'open' });
 });
 
 test('request hardening', async () => {
