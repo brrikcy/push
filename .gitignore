@@ -1,0 +1,23 @@
+# Database: your live data. Never commit it
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Dependencies and logs
+node_modules/
+npm-debug.log*
+
+# Environment and secrets
+.env
+.env.*
+
+# The old standalone prototype, not part of the app
+/index.html
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
