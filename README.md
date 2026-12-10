@@ -4,15 +4,16 @@
 
 A small full-stack app for running a team's daily work log on a calendar, with roles, approvals and shareable read-only dashboards.
 
-- **Backend:** Node.js (built-in HTTP server and `node:sqlite`). No npm packages to install.
+- **Backend:** Node.js with its built-in HTTP server. One dependency, `@libsql/client`, to talk to the database.
 - **Frontend:** plain JavaScript modules served from `public/`.
-- **Data:** one SQLite file at `data/app.db` (created on first run). Back that file up.
+- **Data:** libSQL, which is SQLite. By default a local file at `data/app.db` (created on first run, so back it up). On Vercel it is a hosted [Turso](https://turso.tech) database, set with `DATABASE_URL`.
 
-Needs **Node 22.5 or newer** (built with Node 24).
+Needs **Node 20 or newer** (built with Node 24). Run `npm install` once first.
 
 ## Run it
 
 ```powershell
+npm install
 npm start
 ```
 
@@ -59,14 +60,63 @@ npm run reset-admin -- you@example.com
 | --- | --- | --- |
 | `PORT` | `3000` | Port to listen on |
 | `HOST` | `127.0.0.1` | Use `0.0.0.0` to let other computers on your network connect |
-| `DB_FILE` | `data/app.db` | SQLite database path |
+| `DATABASE_URL` | (unset) | Where the data lives: a hosted database (`libsql://...`) or `file:path/to/app.db`. Required on Vercel |
+| `DATABASE_AUTH_TOKEN` | (unset) | Access token for a hosted database |
+| `DB_FILE` | `data/app.db` | Local database file, used when `DATABASE_URL` is not set |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | `admin@pmtool.local`, random | Only used on the first run, when no administrator exists |
 | `COOKIE_SECURE` | off | Set to `1` when served over HTTPS |
 | `TRUST_PROXY` | off | Set to `1` behind a proxy you control so login throttling sees the real client address |
 
+## Deploy on Vercel (free)
+
+Vercel runs the app as serverless functions, which have no disk, so the data lives in a free hosted Turso database instead of a file. The page itself is served as static files and everything under `/api` runs in `api/index.js` (see `vercel.json`).
+
+**1. Create the database (Turso)**
+
+1. Sign up at https://turso.tech and create a database. Choose the location closest to where your Vercel functions run (Vercel's default is Washington DC, `iad1`), since every request makes a few database round trips.
+2. Copy its URL (it starts with `libsql://`) and create an access token for it. In the Turso CLI that is:
+   ```powershell
+   turso db show <name> --url
+   turso db tokens create <name>
+   ```
+3. You do not create any tables. The app creates them on first start.
+
+**2. Put the project on GitHub**
+
+Create a **private** repository and push this folder to it (do not commit the `data/` folder or any `.env` file).
+
+**3. Import it into Vercel**
+
+1. At https://vercel.com choose **Add New > Project** and import the repository.
+2. Leave the framework as **Other**. `vercel.json` already sets the build and output settings.
+3. Add these environment variables:
+
+   | Name | Value |
+   | --- | --- |
+   | `DATABASE_URL` | the `libsql://...` URL from Turso |
+   | `DATABASE_AUTH_TOKEN` | the Turso token |
+   | `ADMIN_EMAIL` | the email you will sign in with |
+   | `ADMIN_PASSWORD` | a temporary password for the first sign-in (at least 8 characters) |
+
+4. Deploy, open the address Vercel gives you, and sign in as the administrator. You are asked to choose a new password straight away. After that you can delete `ADMIN_PASSWORD` from Vercel; it is only used while no administrator exists.
+
+Secure cookies and client-address detection are switched on automatically on Vercel. You do not set `COOKIE_SECURE` or `TRUST_PROXY`.
+
+**Lost the administrator password?** Run the reset against the hosted database from your own computer:
+
+```powershell
+$env:DATABASE_URL = "libsql://..."; $env:DATABASE_AUTH_TOKEN = "..."; npm run reset-admin -- you@example.com
+```
+
+**Good to know**
+- Vercel's free Hobby plan is for non-commercial use. Teams and businesses need a paid plan.
+- The same Turso database works for local development too: set the two variables in your terminal before `npm start`.
+- Turso keeps backups according to its plan. For your own copy, use `turso db shell <name> .dump`.
+- A public link is only as private as its URL. Anyone who has it can view that project's dashboard until you turn it off or generate a new one.
+
 ## Deploy on Render
 
-`render.yaml` describes the whole service: a Node web service with a 1 GB persistent disk for the database, HTTPS cookies on, and a health check. Render's free plan has no disks and would wipe your data on every deploy, so the blueprint uses the **Starter** plan (about $7 a month, plus about $0.25 a month for the disk; check Render's pricing page for current prices).
+`render.yaml` describes the whole service: a Node web service with a 1 GB persistent disk for the local database file, HTTPS cookies on, and a health check. Render's free plan has no disks and would wipe your data on every deploy, so the blueprint uses the **Starter** plan (about $7 a month, plus about $0.25 a month for the disk; check Render's pricing page for current prices).
 
 1. Put the project in a **private** GitHub repository (the `.gitignore` already keeps `data/` and `.env` out):
    ```powershell
@@ -94,15 +144,17 @@ Running somewhere else (a VPS, Railway, Fly.io)? Run `npm start` with `HOST=0.0.
 npm test
 ```
 
-The suite starts the server in memory and walks through every role: account creation, forced password change, approvals and remarks, visibility rules, deadlines, public links (enable, rotate, disable), deactivation, and request hardening.
+The suite starts the server against an in-memory database and walks through every role: account creation, forced password change, approvals and remarks, visibility rules, deadlines, public links (enable, rotate, disable), deactivation, and request hardening.
 
 ## Project layout
 
 ```
 server.js            HTTP server, static files, security headers
+api/index.js         Vercel entry point (wraps the same handler)
+vercel.json          Vercel routing and security headers
 lib/api.js           All API routes and permission rules
 lib/auth.js          Password hashing, sessions, login throttling
-lib/db.js            SQLite schema
+lib/db.js            Database connection (libSQL) and schema
 public/              The web interface (index.html, styles.css, js/)
 scripts/             seed-demo.js, reset-admin.js
 test/                End-to-end API tests

@@ -10,9 +10,9 @@ process.env.ADMIN_PASSWORD = 'root-password-1';
 
 let server, base, db;
 test.before(async () => {
-  db = open(':memory:');
-  ensureAdmin(db);
-  server = createServer(db, { limiter: A.makeLimiter(5, 60000) });
+  db = await open(':memory:');
+  await ensureAdmin(db);
+  server = createServer(db, { limiter: A.makeLimiter(db, 5, 60000) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = 'http://127.0.0.1:' + server.address().port;
 });

@@ -3,7 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const A = require('./lib/auth');
-const { open } = require('./lib/db');
+const { open, defaultTarget } = require('./lib/db');
 const { createApi, HttpError } = require('./lib/api');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -23,17 +23,23 @@ const CSP = [
   "form-action 'self'",
 ].join('; ');
 
-function ensureAdmin(db) {
-  if (db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) return null;
+async function ensureAdmin(db) {
+  if (await db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) return null;
   const email = (process.env.ADMIN_EMAIL || 'admin@pmtool.local').toLowerCase();
   const fromEnv = !!process.env.ADMIN_PASSWORD;
   const password = process.env.ADMIN_PASSWORD || A.tempPassword(14);
-  db.prepare("INSERT INTO users(workspace_id,email,name,role,pw_hash,must_change,active,created_at) VALUES (NULL,?,?, 'admin',?,?,1,?)")
-    .run(email, 'Administrator', A.hashPassword(password), 1, Date.now()); // always asked to choose their own password
+  try {
+    await db.prepare("INSERT INTO users(workspace_id,email,name,role,pw_hash,must_change,active,created_at) VALUES (NULL,?,?, 'admin',?,?,1,?)")
+      .run(email, 'Administrator', A.hashPassword(password), 1, Date.now()); // always asked to choose their own password
+  } catch (e) {
+    if (/UNIQUE/i.test(e.message)) return null; // another instance started at the same moment and created it
+    throw e;
+  }
   return { email, password, fromEnv };
 }
 
-function createServer(db, opts = {}) {
+/** The request handler, usable by Node's http server or as a serverless function (see api/index.js). */
+function makeHandler(db, opts = {}) {
   const api = createApi(db, opts);
   const secureCookie = opts.secureCookie ?? process.env.COOKIE_SECURE === '1';
   const trustProxy = opts.trustProxy ?? process.env.TRUST_PROXY === '1';
@@ -84,7 +90,7 @@ function createServer(db, opts = {}) {
     });
   }
 
-  return http.createServer(async (req, res) => {
+  return async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const pathname = url.pathname;
     try {
@@ -126,24 +132,32 @@ function createServer(db, opts = {}) {
       console.error(e);
       sendJson(res, 500, { error: 'Something went wrong on the server.' });
     }
-  });
+  };
 }
 
-module.exports = { createServer, ensureAdmin };
+const createServer = (db, opts) => http.createServer(makeHandler(db, opts));
+
+module.exports = { createServer, makeHandler, ensureAdmin };
+
+function announceAdmin(created) {
+  if (!created) return;
+  console.log('\nFirst run: an administrator account was created.');
+  console.log('  Email:    ' + created.email);
+  console.log('  Password: ' + (created.fromEnv ? '(the ADMIN_PASSWORD you set)' : created.password + '   (shown once)') + ' - you will be asked to choose a new one at first sign-in.');
+}
 
 if (require.main === module) {
-  const file = process.env.DB_FILE || path.join(__dirname, 'data', 'app.db');
-  const db = open(file);
-  const created = ensureAdmin(db);
-  const port = Number(process.env.PORT) || 3000;
-  const host = process.env.HOST || '127.0.0.1';
-  createServer(db).listen(port, host, () => {
-    console.log(`\nPush (daily task tracker) is running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
-    if (created) {
-      console.log('\nFirst run: an administrator account was created.');
-      console.log('  Email:    ' + created.email);
-      console.log('  Password: ' + (created.fromEnv ? '(the ADMIN_PASSWORD you set)' : created.password + '   (shown once)') + ' - you will be asked to choose a new one at first sign-in.');
-    }
-    console.log('');
-  });
+  (async () => {
+    const db = await open(defaultTarget());
+    const created = await ensureAdmin(db);
+    const port = Number(process.env.PORT) || 3000;
+    const host = process.env.HOST || '127.0.0.1';
+    createServer(db).listen(port, host, () => {
+      console.log(`\nPush (daily task tracker) is running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+      announceAdmin(created);
+      console.log('');
+    });
+  })().catch((e) => { console.error(e); process.exit(1); });
 }
+
+module.exports.announceAdmin = announceAdmin;

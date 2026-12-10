@@ -7,8 +7,8 @@ services:
     runtime: node
     plan: starter
     region: singapore
-    buildCommand: "echo no build step"
-    startCommand: "node --disable-warning=ExperimentalWarning server.js"
+    buildCommand: "npm install"
+    startCommand: "node server.js"
     healthCheckPath: /healthz
     autoDeploy: true
     disk:

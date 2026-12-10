@@ -4,12 +4,17 @@
   "description": "Push, a daily task tracker. Workspaces, projects and approved daily work logs on a calendar, with role-based access and shareable read-only dashboards.",
   "private": true,
   "type": "commonjs",
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server.js",
-    "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
-    "seed": "node --disable-warning=ExperimentalWarning scripts/seed-demo.js",
-    "reset-admin": "node --disable-warning=ExperimentalWarning scripts/reset-admin.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "seed": "node scripts/seed-demo.js",
+    "reset-admin": "node scripts/reset-admin.js"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
   }
 }
